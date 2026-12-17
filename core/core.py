@@ -3,6 +3,7 @@
 import importlib
 import json
 import re
+import threading
 from pathlib import Path
 
 from core.event_bus import EventBus
@@ -67,7 +68,7 @@ class Lifecycle:
 class Core:
     """Тонкое ядро управления плагинами и событиями."""
 
-    version = "0.1.1"
+    version = "0.1.2"
 
     def __init__(self):
         self.base_path = Path(__file__).resolve().parent.parent
@@ -75,6 +76,10 @@ class Core:
         self.registry = Registry()
         self.events = EventBus(self.logger)
         self.lifecycle = Lifecycle(self)
+        # Событие позволяет ждать остановки без пустого цикла и нагрузки на процессор.
+        self._shutdown_event = threading.Event()
+        self._started = False
+        self._shutdown = False
 
     @staticmethod
     def get_dependencies(plugin):
@@ -210,6 +215,11 @@ class Core:
             load_with_dependencies(plugin_name)
 
     def startup(self):
+        """Проверяет компоненты и загружает плагины."""
+        if self._started:
+            self.logger.warning("Ядро уже запущено")
+            return True
+
         self.logger.info("=" * 35)
         self.logger.info("UNIVERSAL CORE %s", self.version)
         self.logger.info("Запуск ядра")
@@ -221,14 +231,44 @@ class Core:
             self.logger.info("Проверка компонентов: OK")
         except Exception:
             self.logger.exception("Проверка компонентов не пройдена")
-            return
+            return False
 
         self.load_plugins()
+        self._started = True
         self.logger.info("Активных плагинов: %s", len(self.registry.all()))
-        self.logger.info("Запуск завершён")
+        self.logger.info("Ядро запущено и ожидает остановки")
         self.logger.info("=" * 35)
+        return True
+
+    def request_shutdown(self):
+        """Запрашивает завершение постоянного режима работы ядра."""
+        self.logger.info("Получен запрос на остановку ядра")
+        self._shutdown_event.set()
+
+    def run(self):
+        """Запускает ядро и ждёт запроса на остановку."""
+        if not self.startup():
+            return False
+
+        try:
+            self._shutdown_event.wait()
+        except KeyboardInterrupt:
+            self.logger.info("Получен сигнал Ctrl+C")
+            self.request_shutdown()
+
+        return True
 
     def shutdown(self):
+        """Останавливает плагины и завершает работу ядра."""
+        if self._shutdown:
+            return
+
+        self._shutdown = True
+        self._shutdown_event.set()
+
         # Останавливаем в обратном порядке, чтобы сначала выключались зависимые плагины.
         for plugin in reversed(self.registry.all()):
             self.stop(plugin.name)
+
+        self._started = False
+        self.logger.info("Работа Universal Core завершена")

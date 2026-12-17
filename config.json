@@ -1,5 +1,4 @@
 {"plugins": [
-  "hello"
+  "hello", "tools"
 ]
-
 }

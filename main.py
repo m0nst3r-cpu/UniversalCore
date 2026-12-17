@@ -5,7 +5,9 @@ def main():
     core = Core()
 
     try:
-        core.startup()
+        core.run()
+    except KeyboardInterrupt:
+        core.logger.info("Получен сигнал Ctrl+C")
     finally:
         core.shutdown()
 
