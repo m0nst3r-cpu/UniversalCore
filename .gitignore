@@ -28,6 +28,3 @@ desktop.ini
 secrets.json
 # Журналы работы ядра
 logs/
-
-hello.py
-plugins/hello.py
