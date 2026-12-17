@@ -26,3 +26,5 @@ desktop.ini
 .env.*
 !.env.example
 secrets.json
+# Журналы работы ядра
+logs/
