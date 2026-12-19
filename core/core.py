@@ -68,7 +68,7 @@ class Lifecycle:
 class Core:
     """Тонкое ядро управления плагинами и событиями."""
 
-    version = "0.1.2"
+    version = "0.1.3"
 
     def __init__(self):
         self.base_path = Path(__file__).resolve().parent.parent
@@ -251,7 +251,9 @@ class Core:
             return False
 
         try:
-            self._shutdown_event.wait()
+            # После запуска ядра открывается встроенная командная строка управления.
+            from core.command_line import CommandLine
+            CommandLine(self).run()
         except KeyboardInterrupt:
             self.logger.info("Получен сигнал Ctrl+C")
             self.request_shutdown()

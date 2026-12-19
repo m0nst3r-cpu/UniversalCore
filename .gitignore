@@ -28,5 +28,3 @@ desktop.ini
 secrets.json
 # Журналы работы ядра
 logs/
-
-plugins/
