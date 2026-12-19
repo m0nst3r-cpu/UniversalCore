@@ -68,7 +68,7 @@ class Lifecycle:
 class Core:
     """Тонкое ядро управления плагинами и событиями."""
 
-    version = "0.1.3"
+    version = "0.1.4"
 
     def __init__(self):
         self.base_path = Path(__file__).resolve().parent.parent
@@ -80,6 +80,12 @@ class Core:
         self._shutdown_event = threading.Event()
         self._started = False
         self._shutdown = False
+        self.services = {}
+        self._failures = {}
+        self._state_lock = threading.RLock()
+        self._busy = set()
+        self.call_timeout = 10.0
+        self.failure_limit = 3
 
     @staticmethod
     def get_dependencies(plugin):
@@ -107,24 +113,118 @@ class Core:
         return current >= required
 
     def load(self, plugin):
-        return self.lifecycle.load(plugin)
+        success = self.lifecycle.load(plugin)
+        if success:
+            self._failures[plugin.name] = 0
+        return success
 
     def stop(self, name):
+        if name in self._busy:
+            self.logger.warning("Плагин '%s' занят; остановка невозможна", name)
+            return False
+        if any(name in self.get_dependencies(p) for p in self.registry.all() if p.name != name):
+            self.logger.warning("Есть зависимые плагины для '%s'", name)
+            return False
         return self.lifecycle.stop(name)
 
-    def call(self, plugin_name, method, *args, **kwargs):
-        try:
-            plugin = self.registry.get(plugin_name)
-            if plugin is None:
-                raise ValueError(f"Плагин '{plugin_name}' не найден")
+    def get_plugin_config(self, name):
+        """Читает отдельные настройки плагина; отсутствующий файл означает пустые настройки."""
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name):
+            raise ValueError("Некорректное имя плагина")
+        path = self.base_path / "plugin_configs" / (name + ".json")
+        if not path.exists():
+            return {}
+        with path.open(encoding="utf-8") as file:
+            data = json.load(file)
+        if not isinstance(data, dict):
+            raise ValueError("Конфигурация плагина должна быть объектом JSON")
+        return data
 
-            function = getattr(plugin, method)
-            if not callable(function):
-                raise TypeError(f"'{method}' не является методом плагина")
-            return function(*args, **kwargs)
-        except Exception:
-            self.logger.exception("Ошибка вызова '%s.%s'", plugin_name, method)
+    def register_service(self, name, service):
+        """Регистрирует общий сервис ядра или плагина."""
+        if not isinstance(name, str) or not name or name in self.services:
+            raise ValueError("Имя сервиса пустое или уже занято")
+        self.services[name] = service
+
+    def get_service(self, name):
+        return self.services.get(name)
+
+    def unregister_service(self, name):
+        return self.services.pop(name, None)
+
+    def plugin_info(self, name):
+        plugin = self.registry.get(name)
+        if plugin is None:
             return None
+        return {"name": plugin.name, "version": plugin.version,
+                "contract": plugin.contract, "author": getattr(plugin, "author", ""),
+                "description": getattr(plugin, "description", ""),
+                "priority": getattr(plugin, "priority", 0),
+                "dependencies": list(self.get_dependencies(plugin)),
+                "failures": self._failures.get(name, 0)}
+
+    def reload(self, name):
+        """Перезапускает плагин, не нарушая работающие зависимости."""
+        plugin = self.registry.get(name)
+        if plugin is None:
+            return False
+        if any(name in self.get_dependencies(p) for p in self.registry.all() if p.name != name):
+            self.logger.warning("Перезагрузка '%s' запрещена: есть зависимые плагины", name)
+            return False
+        if name in self._busy:
+            return False
+        if not self.stop(name):
+            return False
+        # Повторный запуск того же экземпляра; код модуля не перечитывается.
+        return self.load(plugin)
+
+    def call(self, plugin_name, method, *args, **kwargs):
+        # Таймаут ограничивает ожидание, но не может принудительно убить поток Python.
+        with self._state_lock:
+            plugin = self.registry.get(plugin_name)
+            if plugin is None or plugin_name in self._busy:
+                self.logger.warning("Плагин '%s' недоступен или занят", plugin_name)
+                return None
+            function = getattr(plugin, method, None)
+            if not callable(function) or method.startswith("_"):
+                self.logger.warning("Метод '%s.%s' недоступен", plugin_name, method)
+                return None
+            self._busy.add(plugin_name)
+        done = threading.Event()
+        result = {}
+
+        def invoke():
+            try:
+                result["value"] = function(*args, **kwargs)
+            except Exception:
+                self.logger.exception("Ошибка вызова '%s.%s'", plugin_name, method)
+                result["error"] = True
+            finally:
+                with self._state_lock:
+                    self._busy.discard(plugin_name)
+                done.set()
+
+        threading.Thread(target=invoke, daemon=True).start()
+        if not done.wait(self.call_timeout):
+            self.logger.error("Таймаут вызова '%s.%s'", plugin_name, method)
+            # Зависший поток остаётся занят до фактического завершения.
+            self._record_failure(plugin_name, timed_out=True)
+            return None
+        if result.get("error"):
+            self._record_failure(plugin_name)
+            return None
+        self._failures[plugin_name] = 0
+        return result.get("value")
+
+    def _record_failure(self, name, timed_out=False):
+        self._failures[name] = self._failures.get(name, 0) + 1
+        if self._failures[name] >= self.failure_limit:
+            self.logger.error("Порог ошибок плагина '%s' достигнут", name)
+            if not timed_out and not any(name in self.get_dependencies(p)
+                                         for p in self.registry.all() if p.name != name):
+                self.stop(name)
+            else:
+                self.logger.warning("Автоостановка '%s' отложена: поток занят или есть зависимости", name)
 
     def load_plugins(self):
         """Импортирует плагины и загружает их с учётом зависимостей."""
@@ -211,7 +311,12 @@ class Core:
             states[plugin_name] = 2 if success else -1
             return success
 
-        for plugin_name in candidates:
+        def priority(name):
+            value = getattr(candidates[name], "priority", 0)
+            return value if isinstance(value, int) else 0
+
+        # Приоритет не отменяет обязательный порядок зависимостей.
+        for plugin_name in sorted(candidates, key=priority, reverse=True):
             load_with_dependencies(plugin_name)
 
     def startup(self):

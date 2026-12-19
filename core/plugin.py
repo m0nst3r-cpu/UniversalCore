@@ -9,6 +9,9 @@ class Plugin:
     version = "0.1.0"
     contract = ">=0.1.0"
     dependencies = ()
+    author = ""
+    description = ""
+    priority = 0
 
     def start(self, core):
         """Вызывается при запуске плагина."""

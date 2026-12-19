@@ -46,6 +46,8 @@ class CommandLine:
                 "  plugin start <имя>           — загрузить плагин из папки plugins\n"
                 "  plugin stop <имя>            — остановить плагин\n"
                 "  plugin call <имя> <метод>    — вызвать метод плагина\n"
+                "  plugin info <имя>            — информация о плагине\n"
+                "  plugin reload <имя>          — перезапуск плагина\n"
                 "  exit                         — завершить работу ядра"
             )
         elif command == "status":
@@ -75,7 +77,12 @@ class CommandLine:
             return
 
         action, *values = args
-        if action == "stop" and len(values) == 1:
+        if action == "info" and len(values) == 1:
+            info = self.core.plugin_info(values[0])
+            print(info if info is not None else "Плагин не найден.")
+        elif action == "reload" and len(values) == 1:
+            print("Перезапущен." if self.core.reload(values[0]) else "Не удалось перезапустить; см. журнал.")
+        elif action == "stop" and len(values) == 1:
             self.core.stop(values[0])
         elif action == "start" and len(values) == 1:
             self._start_plugin(values[0])
